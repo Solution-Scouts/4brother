@@ -68,12 +68,14 @@ def update_monthly_commissions(sales_rep_id, ref_date):
                     SaleOrder.date < next_month)\
             .scalar() or 0
 
-        # خصم المرتجعات في نفس الشهر (حسب تاريخ المرتجع، حتى لو البيع من شهر قديم)
-        monthly_returns = db.session.query(func.sum(ReturnInvoice.total_qty))\
-            .join(SaleOrder)\
-            .filter(SaleOrder.user_id == sales_rep.id,
-                    ReturnInvoice.date >= target_month_start,
-                    ReturnInvoice.date < next_month)\
+        # مرتجعات الشهر (حسب تاريخ المرتجع، حتى لو البيع من شهر قديم) — نفس حساب الملف الشخصي ومسير الرواتب.
+        # بأعمدة الجدول مباشرة علشان متتأثرش بفلتر الموسم المفتوح عند اللي عامل العملية.
+        _ri, _so = ReturnInvoice.__table__.c, SaleOrder.__table__.c
+        monthly_returns = db.session.query(func.sum(_ri.total_qty))\
+            .select_from(ReturnInvoice.__table__.join(SaleOrder.__table__, _ri.order_id == _so.id))\
+            .filter(_so.user_id == sales_rep.id,
+                    _ri.date >= target_month_start,
+                    _ri.date < next_month)\
             .scalar() or 0
 
         total_monthly_items = max(0, monthly_sales - monthly_returns)
@@ -137,10 +139,10 @@ def update_monthly_commissions(sales_rep_id, ref_date):
 
             # ب) حساب صافي الفاتورة — query مباشر لتجنب cache العلاقات (مرتجعات نفس الشهر فقط)
             gross_qty = sum(item.quantity for item in order.items)
-            returned_qty = db.session.query(func.sum(ReturnInvoice.total_qty)).filter(
-                ReturnInvoice.order_id == order.id,
-                ReturnInvoice.date >= target_month_start,
-                ReturnInvoice.date < next_month
+            returned_qty = db.session.query(func.sum(ReturnInvoice.__table__.c.total_qty)).filter(
+                ReturnInvoice.__table__.c.order_id == order.id,
+                ReturnInvoice.__table__.c.date >= target_month_start,
+                ReturnInvoice.__table__.c.date < next_month
             ).scalar() or 0
             net_qty = max(0, gross_qty - returned_qty)
             
