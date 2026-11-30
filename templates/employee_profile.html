@@ -323,9 +323,10 @@
                                         {% elif t.type == 'advance' %}<span class="badge bg-warning text-dark">سلفة</span>
                                         {% elif t.type == 'salary_payment' %}<span class="badge bg-dark">قبض</span>
                                         {% elif t.type == 'partner_deposit' %}<span class="badge bg-primary">إيداع شريك</span>
+                                        {% elif t.type == 'return_reversal' %}<span class="badge bg-danger" title="سحب عمولة قطع من فواتير شهور قديمة رجعت الشهر ده (بيتخصم في مسير الرواتب)"><i class="fas fa-undo"></i> خصم مرتجع</span>
                                         {% endif %}
                                     </td>
-                                    <td class="fw-bold">{% if t.type == 'partner_deposit' %}+{% endif %}{{ t.amount }}</td>
+                                    <td class="fw-bold {% if t.type == 'return_reversal' %}text-danger{% endif %}">{% if t.type == 'partner_deposit' %}+{% elif t.type == 'return_reversal' %}-{% endif %}{{ t.amount }}</td>
                                     <td class="small text-muted text-truncate" style="max-width: 150px;" title="{{ t.note }}">{{ t.note }}</td>
                                     {% if current_user.role == 'general_manager' %}
                                     <td>
