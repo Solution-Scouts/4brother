@@ -105,6 +105,7 @@
                             <h5 class="m-0 fw-bold">صافي المبلغ المستحق:</h5>
                             <h3 class="m-0 fw-bold text-warning" id="net_refund_display">0.00 ج.م</h3>
                         </div>
+                        <div class="alert alert-info py-2 small" id="discount_note" style="display:none;"></div>
 
                         <button type="submit" class="btn btn-danger btn-lg w-100 fw-bold shadow">
                             <i class="fas fa-check-circle"></i> اعتماد المرتجع وتحديث الحسابات
@@ -127,7 +128,8 @@
             if (orderId) {
                 $.get('/api/get_order_details/' + orderId, function(data) {
                     // عرض مديونية الفاتورة
-                    $('#info_total').text(data.total_amount + ' ج.م');
+                    orderInfo = data;
+                    $('#info_total').text(data.final_total + ' ج.م' + (data.discount > 0 ? ' (بعد خصم ' + data.discount + ')' : ''));
                     $('#info_paid').text(data.paid_upfront + ' ج.م');
                     $('#info_due').text(data.amount_due + ' ج.م');
                     $('#order_finance_info').slideDown();
@@ -165,13 +167,31 @@
         }
     });
 
+    let orderInfo = null;
+
     function calculateRefund() {
         let totalItemsValue = 0;
+        let newQty = 0;
         $('.return-qty-input').each(function() {
             let qty = parseInt($(this).val()) || 0;
             let price = parseFloat($(this).data('price')) || 0;
             totalItemsValue += (qty * price);
+            newQty += qty;
         });
+
+        // نفس قاعدة السيرفر: إجمالي المرتجعات من الفاتورة ميعدّيش اللي العميل اتحاسب عليه بعد الخصم
+        // (الجزئي العادي بسعره كامل، والمرتجع اللي بيكمّل الفاتورة بيشيل الخصم)
+        let note = '';
+        if (orderInfo && newQty > 0) {
+            let cap = Math.max(0, orderInfo.final_total - orderInfo.previous_returned_value);
+            if (totalItemsValue > cap) {
+                let isFull = (orderInfo.previous_returned_qty + newQty) >= orderInfo.order_total_qty;
+                note = (isFull ? 'مرتجع كامل للفاتورة' : 'إجمالي المرتجعات وصل لقيمة الفاتورة بعد الخصم')
+                     + ': اتشال خصم الفاتورة ' + (totalItemsValue - cap).toFixed(2) + ' ج.م من قيمة المرتجع';
+                totalItemsValue = cap;
+            }
+        }
+        $('#discount_note').text(note).toggle(note !== '');
 
         let shipLoss = parseFloat($('#shipping_loss').val()) || 0;
         let missingCost = parseFloat($('#missing_cost').val()) || 0;

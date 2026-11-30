@@ -48,6 +48,42 @@ def returns_list():
                            total_qty=total_qty, total_deduction=total_deduction)
 
 
+def _previous_returns_info(order):
+    """اللي رجع قبل كده من الفاتورة (قبل المرتجع الحالي):
+    - عدد القطع (من فواتير المرتجع، نفس اللي بيحدد حالة "مرتجع" / "مرتجع جزئي")
+    - قيمتها بسعر الفاتورة (من حركات المخزون، بمطابقة دقيقة لرقم الفاتورة علشان #3 متلقطش #30)
+    - الكميات لكل صنف."""
+    rows = db.session.execute(text(
+        "SELECT variant_id, quantity_change, reason FROM stock_movement WHERE reason LIKE :p"
+    ), {'p': f"%مرتجع فاتورة #{order.id}%"}).fetchall()
+    pattern = re.compile(rf"مرتجع فاتورة #{order.id}(?![0-9])")
+    price = {i.variant_id: (i.unit_price or 0) for i in order.items}
+    qty_by_variant, value = {}, 0.0
+    for variant_id, q, reason in rows:
+        if not pattern.search(reason or ''):
+            continue
+        qty_by_variant[variant_id] = qty_by_variant.get(variant_id, 0) + (q or 0)
+        value += (q or 0) * price.get(variant_id, 0)
+    returned_qty = sum((r.total_qty or 0) for r in order.return_invoices)
+    return {'qty': returned_qty, 'value': round(value, 2), 'qty_by_variant': qty_by_variant}
+
+
+def _full_return_cap(order, previous, new_qty, new_items_value):
+    """قاعدة الخصم في المرتجعات:
+    - المرتجع الجزئي: كل قطعة بترجع بسعرها في الفاتورة (من غير ما يتشال حاجة من خصم الفاتورة).
+    - حد أقصى لأي مرتجع (جزئي أو كامل): إجمالي اللي رجع من الفاتورة كلها ميعدّيش اللي العميل اتحاسب عليه
+      بعد الخصم، فالمرتجع الحالي قيمته بحد أقصى = (الفاتورة بعد الخصم - اللي رجع قبل كده)، ومش أقل من صفر.
+      يعني المرتجع اللي بيكمّل الفاتورة بيشيل الخصم، والجزئي العادي مش بيتأثر (إلا لو كان هيعدّي الحد).
+    بترجع (القيمة بعد القاعدة, الخصم اللي اتشال, هل هو مرتجع كامل)."""
+    original_qty = sum((i.quantity or 0) for i in order.items)
+    is_full = original_qty > 0 and (previous['qty'] + new_qty) >= original_qty
+    final_total = order.final_total if order.final_total is not None else (order.total_amount or 0) - (order.discount or 0)
+    cap = max(0.0, round(final_total - previous['value'], 2))
+    if new_items_value > cap:
+        return cap, round(new_items_value - cap, 2), is_full
+    return new_items_value, 0.0, is_full
+
+
 @app.route('/returns/add', methods=['GET', 'POST'])
 @login_required
 def add_return():
@@ -81,6 +117,8 @@ def add_return():
                 # نحتاج نحسب الكميات المرتجعة سابقاً - لكن ReturnInvoice لا تخزن تفاصيل الأصناف
                 pass
 
+            previous = _previous_returns_info(order)
+
             # 2. معالجة المخزون وحساب قيمة البضاعة المرتجعة
             total_qty_returned = 0
             total_items_value = 0.0
@@ -104,6 +142,13 @@ def add_return():
 
             if total_qty_returned == 0:
                 flash('برجاء تحديد الأصناف المرتجعة', 'warning'); return redirect(request.url)
+
+            # قاعدة خصم الفاتورة: الجزئي بسعره كامل، والمرتجع اللي بيكمّل الفاتورة ميعدّيش اللي العميل اتحاسب عليه
+            total_items_value, discount_removed, is_full_return = _full_return_cap(
+                order, previous, total_qty_returned, total_items_value)
+            cap_reason = 'لأنه مرتجع كامل' if is_full_return else 'علشان إجمالي المرتجعات ميعدّيش قيمة الفاتورة بعد الخصم'
+            if discount_removed > 0:
+                notes = ((notes or '').strip() + f" (اتشال خصم الفاتورة {discount_removed} ج.م {cap_reason})").strip()
 
             # 3. حساب القيمة الصافية للمرتجع (بعد خصم الشحن والتوالف)
             total_deduction = shipping_loss + missing_cost
@@ -247,7 +292,10 @@ def add_return():
             from ..routes.invoices import update_monthly_commissions
             update_monthly_commissions(sales_rep.id, order.date)
 
-            flash(f'تم تسجيل المرتجع بنجاح ✅ (صافي القيمة: {net_refund_value} ج.م)', 'success')
+            msg = f'تم تسجيل المرتجع بنجاح ✅ (صافي القيمة: {net_refund_value} ج.م)'
+            if discount_removed > 0:
+                msg += f' — اتشال خصم الفاتورة {discount_removed} ج.م {cap_reason}'
+            flash(msg, 'success')
             return redirect(url_for('invoices'))
 
         except Exception as e:
@@ -265,13 +313,9 @@ def add_return():
 def get_order_details(id):
     order = SaleOrder.query.get_or_404(id)
     
-    # حساب الكميات اللي رجعت قبل كده من الفاتورة دي عن طريق حركات المخزون
-    from backend.models import StockMovement
-    movements = StockMovement.query.filter(StockMovement.reason.like(f"%مرتجع فاتورة #{order.id}%")).all()
-    returned_qty_by_variant = {}
-    for mv in movements:
-        # حركة المرتجع بتزود المخزن، فالقيمة موجبة
-        returned_qty_by_variant[mv.variant_id] = returned_qty_by_variant.get(mv.variant_id, 0) + mv.quantity_change
+    # الكميات اللي رجعت قبل كده من الفاتورة دي (من حركات المخزون، بمطابقة دقيقة لرقم الفاتورة)
+    previous = _previous_returns_info(order)
+    returned_qty_by_variant = previous['qty_by_variant']
     
     items = []
     for item in order.items:
@@ -288,9 +332,14 @@ def get_order_details(id):
 
     return jsonify({
         'items': items,
-        'total_amount': order.total_amount, # إجمالي الفاتورة
+        'total_amount': order.total_amount, # إجمالي الفاتورة قبل الخصم
+        'discount': order.discount or 0,
+        'final_total': order.final_total if order.final_total is not None else (order.total_amount or 0) - (order.discount or 0),
         'paid_upfront': order.paid_upfront, # العربون/المدفوع
-        'amount_due': order.amount_due      # المتبقي/الدين
+        'amount_due': order.amount_due,     # المتبقي/الدين
+        'order_total_qty': sum((i.quantity or 0) for i in order.items),
+        'previous_returned_qty': previous['qty'],
+        'previous_returned_value': previous['value'],
     })
 
 # تأكد من إعداد مجلد الرفع في إعدادات التطبيق
