@@ -526,6 +526,30 @@ def employee_profile(id):
             elif emp.manager_id:
                 payer_partner = User.query.get(emp.manager_id)
 
+            # الموظف اللي تبع فريق (متسجل على الفريق، أو مديره المباشر شريك في فريق):
+            # المكافأة/الخصم/السلفة بتتقسم بالتساوي على شركاء الفريق كلهم مش على المدير المباشر بس
+            team_payers = []
+            if emp.role != 'manager':
+                team_gid = emp.partner_group_id or (
+                    payer_partner.partner_group_id if payer_partner and payer_partner.role == 'manager' else None)
+                if team_gid:
+                    team_payers = User.query.filter_by(role='manager', partner_group_id=team_gid).order_by(User.id).all()
+            if team_payers and not payer_partner:
+                payer_partner = team_payers[0]  # موظف متسجل على الفريق من غير مدير مباشر
+
+            def charge_partners(tx_type, signed_amount, description):
+                """تسجيل الحركة على شركاء الفريق بالتساوي، أو على المدير المباشر لو الموظف مش تبع فريق."""
+                if team_payers:
+                    n = len(team_payers)
+                    for tp in team_payers:
+                        db.session.add(PartnerTransaction(
+                            partner_id=tp.id, type=tx_type, amount=round(signed_amount / n, 2),
+                            description=f"{description} - مشتركة ({n})", hr_transaction_id=hr_tx.id))
+                else:
+                    db.session.add(PartnerTransaction(
+                        partner_id=payer_partner.id, type=tx_type, amount=signed_amount,
+                        description=description, hr_transaction_id=hr_tx.id))
+
             if payer_partner:
                 if t_type == 'advance':
                     if payer_partner and emp.id != payer_partner.id:
@@ -551,13 +575,7 @@ def employee_profile(id):
                                         hr_transaction_id=hr_tx.id
                                     ))
                         else:
-                            db.session.add(PartnerTransaction(
-                                partner_id=payer_partner.id,
-                                type='staff_expense',
-                                amount=-amount,
-                                description=f"سلفة للموظف ({emp.fullname}): {note}",
-                                hr_transaction_id=hr_tx.id
-                            ))
+                            charge_partners('staff_expense', -amount, f"سلفة للموظف ({emp.fullname}): {note}")
                     elif emp.id == payer_partner.id: # لو المدير نفسه هو اللي ساحب
                         db.session.add(PartnerTransaction(
                             partner_id=payer_partner.id,
@@ -610,7 +628,7 @@ def employee_profile(id):
                                 for m in managers:
                                     db.session.add(PartnerTransaction(partner_id=m.id, type='admin_bonus', amount=-share, description=f"مكافأة موظف مشترك - حصة شريك ({emp.fullname}): {note}", hr_transaction_id=hr_tx.id))
                         else:
-                            db.session.add(PartnerTransaction(partner_id=payer_partner.id, type='admin_bonus', amount=-amount, description=f"مكافأة للموظف ({emp.fullname}): {note}", hr_transaction_id=hr_tx.id))
+                            charge_partners('admin_bonus', -amount, f"مكافأة للموظف ({emp.fullname}): {note}")
                     else:
                         # مكافأة للمدير نفسه (Partner Bonus)
                         db.session.add(PartnerTransaction(
@@ -632,7 +650,7 @@ def employee_profile(id):
                                     for m in managers:
                                         db.session.add(PartnerTransaction(partner_id=m.id, type='admin_penalty', amount=share, description=f"خصم موظف مشترك - حصة شريك ({emp.fullname}): {note}", hr_transaction_id=hr_tx.id))
                             else:
-                                db.session.add(PartnerTransaction(partner_id=payer_partner.id, type='admin_penalty', amount=amount, description=f"خصم/جزاء على ({emp.fullname}): {note}", hr_transaction_id=hr_tx.id))
+                                charge_partners('admin_penalty', amount, f"خصم/جزاء على ({emp.fullname}): {note}")
                         else:
                             # خصم من المدير نفسه (Partner Penalty)
                             db.session.add(PartnerTransaction(
