@@ -236,6 +236,21 @@ def add_return():
                             partner_id=p.id, order_id=order.id, type='return_penalty',
                             amount=-penalty_amt, description=f"تحمل خسائر مرتجع مشتركة ({num_partners}) فاتورة #{order.id}"
                         ))
+                # ب2) استرداد خصم الفاتورة للشركاء: لو المرتجع شال الخصم من العميل (مرتجع كامل أو وصل للحد)،
+                # الجزء ده من الخصم يرجع للشركاء اللي اتخصم منهم وقت البيع (وميعدّيش اللي اتخصم منهم فعلاً)
+                if discount_removed > 0:
+                    charged = -float(db.session.execute(text(
+                        "SELECT COALESCE(SUM(amount), 0) FROM partner_transaction "
+                        "WHERE order_id = :o AND type = 'discount_deduction'"
+                    ), {'o': order.id}).scalar() or 0)
+                    discount_refund = round(min(discount_removed, max(0.0, charged)), 2)
+                    if discount_refund > 0:
+                        share = round(discount_refund / num_partners, 2)
+                        for p in partners:
+                            db.session.add(PartnerTransaction(
+                                partner_id=p.id, order_id=order.id, type='discount_deduction', amount=share,
+                                description=f"استرداد خصم فاتورة #{order.id} (مرتجع) مشتركة ({num_partners})"
+                            ))
                 # ج) استرداد عمولة السيلز (ترجع لجيب المديرين/الفريق)
                 if sales_rep.role in ('sales', 'sales_manager'):
                     # حساب مبيعات الشهر الأصلي للفاتورة عشان نخصم العمولة بنفس الشريحة اللي اتحسبت بيها
