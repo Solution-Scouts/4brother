@@ -1000,16 +1000,28 @@ def pay_salary():
                             description=f"حصة شريك من راتب موظف مشترك ({month_context}): {employee.fullname}"
                         ))
             else:
-                # موظف عادي: مديره المباشر يتحمل باقي الصافي بالكامل
-                if employee.manager_id:
-                    manager = User.query.get(employee.manager_id)
-                    if manager and manager.role in ['manager', 'general_manager']:
+                manager = User.query.get(employee.manager_id) if employee.manager_id else None
+                # موظف تبع فريق (متسجل على الفريق، أو مديره المباشر شريك في فريق): الراتب يتقسم على شركاء الفريق بالتساوي
+                team_gid = employee.partner_group_id or (
+                    manager.partner_group_id if manager and manager.role == 'manager' else None)
+                team_payers = User.query.filter_by(role='manager', partner_group_id=team_gid).order_by(User.id).all() if team_gid else []
+                if team_payers:
+                    share = round(base_salary_part / len(team_payers), 2)
+                    for tp in team_payers:
                         db.session.add(PartnerTransaction(
-                            partner_id=manager.id,
+                            partner_id=tp.id,
                             type='staff_expense',
-                            amount=-base_salary_part,
-                            description=f"تحمل صافي راتب شهر {month_context} (بدون عمولة): {employee.fullname}"
+                            amount=-share,
+                            description=f"تحمل صافي راتب شهر {month_context} (بدون عمولة): {employee.fullname} - مشتركة ({len(team_payers)})"
                         ))
+                # موظف عادي: مديره المباشر يتحمل باقي الصافي بالكامل
+                elif manager and manager.role in ['manager', 'general_manager']:
+                    db.session.add(PartnerTransaction(
+                        partner_id=manager.id,
+                        type='staff_expense',
+                        amount=-base_salary_part,
+                        description=f"تحمل صافي راتب شهر {month_context} (بدون عمولة): {employee.fullname}"
+                    ))
 
         # 7. تسجيل المصروف في سجل الشركة العام (Reference Only)
         # ملاحظة: is_shared=False لأن المبلغ خُصم بالفعل من الشركاء في الخطوة السابقة
@@ -1188,7 +1200,7 @@ def payroll():
         team_bonus = 0
         if u.role == 'sales_manager':
             team_bonus = calculate_team_leader_bonus(u.id, month_start, month_end)
-        gross_commission += team_bonus
+        # بونص الإدارة بيتضاف للصافي في خانته لوحده (total_income تحت)، ومش بيتجمع على العمولة علشان ميتحسبش مرتين
 
         # 3. حساب جزاءات الحضور (تأخير + انصراف مبكر + غياب)
         if u.has_flexible_hours:
@@ -1399,6 +1411,9 @@ def payroll():
             dist_type = "مشترك (50/50)"
         else:
             manager_name = "المدير العام"
+            if not u.manager_id and u.partner_group:
+                # موظف متسجل على الفريق من غير مدير مباشر
+                manager_name = u.partner_group.name
             if u.manager_id:
                 m = db.session.get(User, u.manager_id)
                 if m:

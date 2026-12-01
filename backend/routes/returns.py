@@ -208,6 +208,9 @@ def add_return():
                     partners = User.query.filter_by(role='manager', partner_group_id=sales_rep.partner_group_id).all()
                 else:
                     partners = [sales_rep]
+            elif not sales_rep.manager_id and getattr(sales_rep, 'partner_group_id', None):
+                # موظف متسجل على الفريق من غير مدير مباشر → شركاء الفريق
+                partners = User.query.filter_by(role='manager', partner_group_id=sales_rep.partner_group_id).all()
             elif sales_rep.manager_id:
                 mgr = User.query.get(sales_rep.manager_id)
                 if mgr and mgr.role == 'manager':
@@ -251,55 +254,56 @@ def add_return():
                                 partner_id=p.id, order_id=order.id, type='discount_deduction', amount=share,
                                 description=f"استرداد خصم فاتورة #{order.id} (مرتجع) مشتركة ({num_partners})"
                             ))
-                # ج) استرداد عمولة السيلز (ترجع لجيب المديرين/الفريق)
-                if sales_rep.role in ('sales', 'sales_manager'):
-                    # حساب مبيعات الشهر الأصلي للفاتورة عشان نخصم العمولة بنفس الشريحة اللي اتحسبت بيها
-                    month_start = order.date.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-                    if month_start.month == 12:
-                        month_end = month_start.replace(year=month_start.year + 1, month=1)
-                    else:
-                        month_end = month_start.replace(month=month_start.month + 1)
-                        
-                    gross_items = db.session.query(func.sum(SaleItem.quantity)).join(SaleOrder).filter(
-                        SaleOrder.user_id == sales_rep.id,
-                        SaleOrder.is_proforma == False,
-                        SaleOrder.date >= month_start,
-                        SaleOrder.date < month_end
-                    ).scalar() or 0
+            # ج) سحب عمولة السيلز عن القطع المرتجعة — لكل الموظفين (موظفين الشركاء وموظفين المدير العام)
+            #    لو الموظف تبع شركاء: العمولة بترجع لجيبهم. وفي كل الأحوال بتتسجل في ملف الموظف علشان تتخصم في الراتب.
+            if sales_rep.role in ('sales', 'sales_manager'):
+                # حساب مبيعات الشهر الأصلي للفاتورة عشان نخصم العمولة بنفس الشريحة اللي اتحسبت بيها
+                month_start = order.date.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                if month_start.month == 12:
+                    month_end = month_start.replace(year=month_start.year + 1, month=1)
+                else:
+                    month_end = month_start.replace(month=month_start.month + 1)
                     
-                    returned_items_that_month = db.session.query(func.sum(ReturnInvoice.total_qty)).join(SaleOrder).filter(
-                        SaleOrder.user_id == sales_rep.id,
-                        ReturnInvoice.date >= month_start,
-                        ReturnInvoice.date < month_end
-                    ).scalar() or 0
-                    
-                    net_items_that_month = max(0, gross_items - returned_items_that_month)
-                    
-                    comm_to_reverse = calculate_user_commission(sales_rep, total_qty_returned, net_items_that_month)
-                    if comm_to_reverse > 0:
-                        reverse_per_partner = comm_to_reverse / num_partners
-                        for p in partners:
-                            db.session.add(PartnerTransaction(
-                                partner_id=p.id, order_id=order.id, type='sub_commission',
-                                amount=reverse_per_partner, description=f"استرداد عمولة سيلز ({sales_rep.fullname}) عن مرتجع #{order.id}"
-                            ))
-                    # تسجيل المرتجع في ملف الموظفة لخصمه
-                    current_month = cairo_now().strftime('%Y-%m')
-                    order_month = order.date.strftime('%Y-%m')
-                    
-                    if current_month == order_month:
-                        # مرتجع في نفس الشهر، يخصم كقطع من التارجت فقط
-                        db.session.add(HRTransaction(
-                            user_id=sales_rep.id, type='deduction', amount=0,
-                            note=f"مرتجع فاتورة #{order.id} ({total_qty_returned} قطعة)", date=cairo_now()
+                gross_items = db.session.query(func.sum(SaleItem.quantity)).join(SaleOrder).filter(
+                    SaleOrder.user_id == sales_rep.id,
+                    SaleOrder.is_proforma == False,
+                    SaleOrder.date >= month_start,
+                    SaleOrder.date < month_end
+                ).scalar() or 0
+                
+                returned_items_that_month = db.session.query(func.sum(ReturnInvoice.total_qty)).join(SaleOrder).filter(
+                    SaleOrder.user_id == sales_rep.id,
+                    ReturnInvoice.date >= month_start,
+                    ReturnInvoice.date < month_end
+                ).scalar() or 0
+                
+                net_items_that_month = max(0, gross_items - returned_items_that_month)
+                
+                comm_to_reverse = calculate_user_commission(sales_rep, total_qty_returned, net_items_that_month)
+                if comm_to_reverse > 0 and partners:
+                    reverse_per_partner = comm_to_reverse / len(partners)
+                    for p in partners:
+                        db.session.add(PartnerTransaction(
+                            partner_id=p.id, order_id=order.id, type='sub_commission',
+                            amount=reverse_per_partner, description=f"استرداد عمولة سيلز ({sales_rep.fullname}) عن مرتجع #{order.id}"
                         ))
-                    else:
-                        # مرتجع قديم، يخصم كقيمة مالية
-                        if comm_to_reverse > 0:
-                            db.session.add(HRTransaction(
-                                user_id=sales_rep.id, type='return_reversal', amount=comm_to_reverse,
-                                note=f"استرداد عمولة مرتجع فاتورة قديمة #{order.id} ({total_qty_returned} قطعة)", date=cairo_now()
-                            ))
+                # تسجيل المرتجع في ملف الموظفة لخصمه
+                current_month = cairo_now().strftime('%Y-%m')
+                order_month = order.date.strftime('%Y-%m')
+                
+                if current_month == order_month:
+                    # مرتجع في نفس الشهر، يخصم كقطع من التارجت فقط
+                    db.session.add(HRTransaction(
+                        user_id=sales_rep.id, type='deduction', amount=0,
+                        note=f"مرتجع فاتورة #{order.id} ({total_qty_returned} قطعة)", date=cairo_now()
+                    ))
+                else:
+                    # مرتجع قديم، يخصم كقيمة مالية
+                    if comm_to_reverse > 0:
+                        db.session.add(HRTransaction(
+                            user_id=sales_rep.id, type='return_reversal', amount=comm_to_reverse,
+                            note=f"استرداد عمولة مرتجع فاتورة قديمة #{order.id} ({total_qty_returned} قطعة)", date=cairo_now()
+                        ))
 
             db.session.commit()
 
