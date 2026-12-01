@@ -282,25 +282,6 @@
             </div>
         </div>
 
-        {% if current_user.role == 'general_manager' %}
-        <!-- Recalculate Commissions -->
-        <div class="card mb-4 border-0 shadow-sm" style="background: #fff3e0;">
-            <div class="card-body py-2">
-                <form method="POST" action="/partners/recalculate-commissions" class="row g-2 align-items-end">
-                    <div class="col-auto">
-                        <label class="small fw-bold text-muted mb-1">إعادة حساب عمولات شهر</label>
-                        <input type="month" name="target_month" class="form-control form-control-sm border-0 bg-white" required>
-                    </div>
-                    <div class="col-auto">
-                        <button type="submit" class="btn btn-warning fw-bold shadow-sm">
-                            <i class="fas fa-sync-alt me-1"></i> إعادة الحساب
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
-        {% endif %}
-
         <!-- Main Table -->
         <div class="card shadow-sm border-0 mb-5">
             <div class="card-header bg-white py-3 border-0 d-flex justify-content-between align-items-center">

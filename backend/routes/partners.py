@@ -169,7 +169,7 @@ def partners_report():
             'gross_comm_details_display': gross_comm_details_display,
             'sales_rep_comm_reversed_display': sales_rep_comm_reversed_display,
             'sales_comm_reversed_details': sales_reversed_comm_details,
-            'returns_details': cross_month_return_details,
+            'returns_details': [],
             
             'gross_comm': 0.0, 'sales_rep_comm_reversed': 0.0, 'admin_bonus_earned': 0.0, 'admin_penalty_recovered': 0.0,
             'sales_rep_comm': 0.0, 'discounts': 0.0, 'returns': 0.0, 'expenses': 0.0, 'staff_costs': 0.0,
@@ -240,10 +240,13 @@ def partners_report():
             admin_bonus_paid = sum(safe_float(t.amount) for t in period_trans if t.type == 'admin_bonus' and safe_float(t.amount) <= 0)
             admin_penalty_recovered = sum(safe_float(t.amount) for t in period_trans if t.type == 'admin_penalty' and safe_float(t.amount) > 0)
             admin_penalty_deducted = sum(safe_float(t.amount) for t in period_trans if t.type == 'admin_penalty' and safe_float(t.amount) <= 0)
-            liquidation_adjustment = sum(safe_float(t.amount) for t in all_trans if t.type == 'liquidation_adjustment')
+            liquidation_adjustment = sum(safe_float(t.amount) for t in period_trans if t.type == 'liquidation_adjustment')
 
-            partner_cross_month_13 = cross_month_13_deduction / num_partners if num_partners > 0 else 0
-            partner_returns = partner_cross_month_13 + return_penalty
+            # المرتجعات = خصم ربح القطع المرتجعة الحقيقي اللي اتسجل في الفترة (commission_gross بالسالب) + خسائر المرتجعات.
+            # كده مجموع تقارير أي فترات متتالية بيساوي الرصيد الحقيقي (قبل كده كانت بتتحسب تقديرياً من مرتجعات
+            # الفواتير اللي اتباعت قبل أول الفترة بس، فالتقرير اللي على أكتر من شهر كان بيفوّت مرتجعات جواه).
+            real_returns = sum(safe_float(t.amount) for t in period_trans if t.type == 'commission_gross' and safe_float(t.amount) < 0)
+            partner_returns = real_returns + return_penalty
 
             period_net_profit = (gross_comm + admin_bonus_earned + admin_penalty_recovered + 
                                  sales_rep_comm_reversed +
@@ -280,14 +283,14 @@ def partners_report():
                 'sales_comm_reversed_details': team_data['sales_comm_reversed_details'],
                 'sales_comm_details': team_data['sales_comm_details'], # Need to build this properly
                 'discounts_details': build_details(period_trans, lambda t: t.type == 'discount_deduction'),
-                'returns_details': team_data['returns_details'] + build_details(period_trans, lambda t: t.type == 'return_penalty'),
+                'returns_details': build_details(period_trans, lambda t: (t.type == 'commission_gross' and safe_float(t.amount) < 0) or t.type == 'return_penalty'),
                 'expenses_details': build_details(period_trans, lambda t: t.type == 'expense_share'),
                 'staff_costs_details': build_details(period_trans, lambda t: t.type == 'staff_expense'),
                 'admin_bonus_paid_details': build_details(period_trans, lambda t: t.type == 'admin_bonus' and safe_float(t.amount) <= 0),
                 'admin_penalty_deducted_details': build_details(period_trans, lambda t: t.type == 'admin_penalty' and safe_float(t.amount) <= 0),
                 'withdrawals_details': build_details(period_trans, lambda t: t.type == 'withdrawal'),
                 'deposits_details': build_details(period_trans, lambda t: t.type == 'deposit'),
-                'liquidation_adjustment_details': build_details(all_trans, lambda t: t.type == 'liquidation_adjustment'),
+                'liquidation_adjustment_details': build_details(period_trans, lambda t: t.type == 'liquidation_adjustment'),
 
                 'period_net_profit': round(period_net_profit, 2),
                 'withdrawals_period': round(abs(withdrawals_period), 2),
@@ -355,8 +358,7 @@ def partners_report():
             team_data['admin_penalty_recovered_details'].extend(partner_data['admin_penalty_recovered_details'])
             team_data['sales_comm_details'].extend(partner_data['sales_comm_details'])
             team_data['discounts_details'].extend(partner_data['discounts_details'])
-            # team_data['returns_details'] already has cross_month_return_details, just add return_penalty
-            team_data['returns_details'].extend([t for t in partner_data['returns_details'] if 'مرتجع فاتورة' not in t['desc']])
+            team_data['returns_details'].extend(partner_data['returns_details'])
             team_data['expenses_details'].extend(partner_data['expenses_details'])
             team_data['staff_costs_details'].extend(partner_data['staff_costs_details'])
             team_data['admin_bonus_paid_details'].extend(partner_data['admin_bonus_paid_details'])
@@ -491,6 +493,9 @@ def partner_settlement():
 @app.route('/partners/recalculate-commissions', methods=['POST'])
 @general_manager_required
 def recalculate_commissions():
+    # الزرار ده اتشال بطلب صاحب السيستم لأنه كان بيغيّر أرقام شهور قديمة. الرابط بقى مقفول.
+    flash('إعادة حساب عمولات شهر كامل اتقفلت. العمولات بتتحسب لوحدها مع الفواتير والمرتجعات.', 'warning')
+    return redirect(url_for('partners_report'))
     try:
         target_month_str = request.form.get('target_month')
         if not target_month_str:
